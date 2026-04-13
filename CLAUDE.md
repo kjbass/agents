@@ -20,7 +20,7 @@ Module: `github.com/kjbass/agents`
 
 - **LLM is a dumb transport.** The agent decides what tools/context to pass. The LLM just forwards tool definitions to the provider API.
 - **Session holds conversation state, system prompt does not.** The system prompt is agent configuration, prepended before each LLM call.
-- **All triggers share one session** for now. Multiple sessions with routing is a future concern.
+- **Sessions are caller-defined.** Each `Send` call includes a session ID. The agent lazy-creates sessions on first use. The trigger decides what a session boundary means (per-user, per-conversation, per-request, etc.).
 - **`run.Build` is the only public function** in the run package. It bootstraps and returns a started agent.
 - **Working toward YAML-driven agent definitions.** Current design avoids decisions that would block replacing `main.go` with config files.
 
@@ -38,11 +38,11 @@ Module: `github.com/kjbass/agents`
 
 ## Future work
 
-- **Session isolation.** With per-request identity (authz), different identities sharing one session means conversation history may contain tool calls/results from tools the current identity can't access. Need to think through: per-identity sessions, session-to-identity routing, or history filtering.
+- Concurrent per-session processing (sessions are independent, serial constraint is artificial)
 - YAML-driven agent definitions (replace main.go with config files)
 - Additional triggers: webhook, cron
-- Session persistence (serialize to disk/DB)
+- **Session Store with optimistic locking.** External session persistence (Redis, Postgres) with version-based conflict detection. Save per-step of the agentic loop so tool results are durable before the next step. On conflict after tool execution, surface a rich error carrying the tool results rather than silently discarding them.
 - Session compaction (summarize old messages for token limits)
 - Async/parallel trigger processing (potentially Temporal)
 - Vector-based memory search
-- Multiple sessions per agent with trigger-to-session routing
+- Session lifecycle management (TTL, eviction)

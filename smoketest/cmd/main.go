@@ -30,47 +30,68 @@ func main() {
 		os.Exit(1)
 	}
 
-	tests := []struct {
-		name  string
-		input string
-		check func(resp string) bool
-	}{
+	type test struct {
+		name      string
+		sessionID string
+		input     string
+		check     func(resp string) bool
+	}
+
+	tests := []test{
 		{
-			name:  "Tool: bash",
-			input: "Run the command 'echo hello-from-agent' using bash and tell me the output. Just the output, nothing else.",
-			check: func(resp string) bool { return strings.Contains(resp, "hello-from-agent") },
+			name:      "Tool: bash",
+			sessionID: "main",
+			input:     "Run the command 'echo hello-from-agent' using bash and tell me the output. Just the output, nothing else.",
+			check:     func(resp string) bool { return strings.Contains(resp, "hello-from-agent") },
 		},
 		{
-			name:  "Tool: read_file",
-			input: "Read the file go.mod and tell me just the module name.",
-			check: func(resp string) bool { return strings.Contains(resp, "kjbass/agents") },
+			name:      "Tool: read_file",
+			sessionID: "main",
+			input:     "Read the file go.mod and tell me just the module name.",
+			check:     func(resp string) bool { return strings.Contains(resp, "kjbass/agents") },
 		},
 		{
-			name:  "Skill: progressive disclosure",
-			input: "Load the go-conventions skill and tell me the first quick rule listed.",
-			check: func(resp string) bool { return strings.Contains(strings.ToLower(resp), "gofmt") },
+			name:      "Skill: progressive disclosure",
+			sessionID: "main",
+			input:     "Load the go-conventions skill and tell me the first quick rule listed.",
+			check:     func(resp string) bool { return strings.Contains(strings.ToLower(resp), "gofmt") },
 		},
 		{
-			name:  "Memory: write",
-			input: "Remember this: the project codename is 'blue-falcon'. Save it to memory as a project memory.",
-			check: func(resp string) bool { return strings.Contains(strings.ToLower(resp), "save") || strings.Contains(strings.ToLower(resp), "memory") },
+			name:      "Memory: write",
+			sessionID: "main",
+			input:     "Remember this: the project codename is 'blue-falcon'. Save it to memory as a project memory.",
+			check:     func(resp string) bool { return strings.Contains(strings.ToLower(resp), "save") || strings.Contains(strings.ToLower(resp), "memory") },
 		},
 		{
-			name:  "Memory: read",
-			input: "What is the project codename? Check your memory.",
-			check: func(resp string) bool { return strings.Contains(strings.ToLower(resp), "blue-falcon") },
+			name:      "Memory: read",
+			sessionID: "main",
+			input:     "What is the project codename? Check your memory.",
+			check:     func(resp string) bool { return strings.Contains(strings.ToLower(resp), "blue-falcon") },
 		},
 		{
-			name:  "Multi-turn context",
-			input: "What was the first bash command I asked you to run earlier in this conversation?",
-			check: func(resp string) bool { return strings.Contains(resp, "echo") || strings.Contains(resp, "hello") },
+			name:      "Multi-turn context",
+			sessionID: "main",
+			input:     "What was the first bash command I asked you to run earlier in this conversation?",
+			check:     func(resp string) bool { return strings.Contains(resp, "echo") || strings.Contains(resp, "hello") },
+		},
+		{
+			name:      "Session isolation: seed",
+			sessionID: "isolated",
+			input:     "Run the command 'echo secret-isolated-value' using bash and tell me the output. Just the output, nothing else.",
+			check:     func(resp string) bool { return strings.Contains(resp, "secret-isolated-value") },
+		},
+		{
+			name:      "Session isolation: verify",
+			sessionID: "main",
+			input:     "Have I ever mentioned the phrase 'secret-isolated-value' in our conversation? Answer just yes or no.",
+			check:     func(resp string) bool { return strings.Contains(strings.ToLower(resp), "no") },
 		},
 	}
 
 	passed := 0
 	for _, t := range tests {
 		fmt.Printf("Testing: %s... ", t.name)
-		resp, err := a.Send(ctx, authz.Identity{}, t.input)
+		resp, err := a.Send(ctx, authz.Identity{}, t.sessionID, t.input)
 		if err != nil {
 			fmt.Printf("FAIL (error: %v)\n", err)
 			continue

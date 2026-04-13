@@ -14,8 +14,9 @@ import (
 
 // Config for the TUI trigger.
 type Config struct {
-	Prompt   string         // defaults to "> "
-	Identity authz.Identity // identity for all requests from this TUI
+	Prompt    string         // defaults to "> "
+	Identity  authz.Identity // identity for all requests from this TUI
+	SessionID string         // session ID for this TUI (required)
 }
 
 // TUI is an interactive terminal trigger. It reads user input from stdin,
@@ -23,10 +24,11 @@ type Config struct {
 //
 // Follows the trigger convention: Run(ctx) error, Close() error.
 type TUI struct {
-	agent    *agent.Agent
-	prompt   string
-	identity authz.Identity
-	cancel   context.CancelFunc
+	agent     *agent.Agent
+	prompt    string
+	identity  authz.Identity
+	sessionID string
+	cancel    context.CancelFunc
 }
 
 func New(a *agent.Agent, cfg Config) *TUI {
@@ -36,9 +38,10 @@ func New(a *agent.Agent, cfg Config) *TUI {
 	}
 
 	return &TUI{
-		agent:    a,
-		prompt:   prompt,
-		identity: cfg.Identity,
+		agent:     a,
+		prompt:    prompt,
+		identity:  cfg.Identity,
+		sessionID: cfg.SessionID,
 	}
 }
 
@@ -72,7 +75,7 @@ func (t *TUI) Run(ctx context.Context) error {
 			continue
 		}
 
-		resp, err := t.agent.Send(ctx, t.identity, input)
+		resp, err := t.agent.Send(ctx, t.identity, t.sessionID, input)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			continue

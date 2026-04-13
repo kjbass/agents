@@ -28,5 +28,5 @@ func main() {
 		os.Exit(1)
 	}
 
-	tui.New(a, tui.Config{}).Run(ctx)
+	tui.New(a, tui.Config{SessionID: "default"}).Run(ctx)
 }
