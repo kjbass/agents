@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/kjbass/agents/internal/authz"
 	"github.com/kjbass/agents/internal/run"
 	"github.com/kjbass/agents/internal/tool"
 	"github.com/kjbass/agents/tools/shell"
@@ -69,7 +70,7 @@ func main() {
 	passed := 0
 	for _, t := range tests {
 		fmt.Printf("Testing: %s... ", t.name)
-		resp, err := a.Send(ctx, t.input)
+		resp, err := a.Send(ctx, authz.Identity{}, t.input)
 		if err != nil {
 			fmt.Printf("FAIL (error: %v)\n", err)
 			continue

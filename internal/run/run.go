@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/kjbass/agents/internal/agent"
+	"github.com/kjbass/agents/internal/authz"
 	"github.com/kjbass/agents/internal/llm"
 	"github.com/kjbass/agents/internal/memory"
 	"github.com/kjbass/agents/internal/skill"
@@ -19,7 +20,8 @@ type Config struct {
 	Model     string
 	System    string
 	Tools     map[string]tool.Tool
-	SkillDirs []string // directories to load skills from (merged in order)
+	Policy    *authz.Policy // nil = all tools available (no authorization)
+	SkillDirs []string      // directories to load skills from (merged in order)
 	MemoryDir string
 }
 
@@ -56,6 +58,7 @@ func Build(ctx context.Context, cfg Config) (*agent.Agent, error) {
 		cfg.Tools,
 		skills,
 		mem,
+		cfg.Policy,
 	)
 
 	a.Start(ctx)

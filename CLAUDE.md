@@ -30,6 +30,7 @@ Module: `github.com/kjbass/agents`
 - Agent loop + session: `internal/agent/agent.go`, `internal/agent/session.go`
 - LLM types + Anthropic provider: `internal/llm/llm.go`, `internal/llm/anthropic.go`
 - Tool interface: `internal/tool/tool.go`
+- Authorization: `internal/authz/authz.go`
 - Skill loader: `internal/skill/loader.go`
 - Memory interface + file impl: `internal/memory/memory.go`, `internal/memory/file.go`
 - Memory/skill tools (auto-registered): `internal/memory/tools.go`, `internal/skill/loader.go`
@@ -37,6 +38,7 @@ Module: `github.com/kjbass/agents`
 
 ## Future work
 
+- **Session isolation.** With per-request identity (authz), different identities sharing one session means conversation history may contain tool calls/results from tools the current identity can't access. Need to think through: per-identity sessions, session-to-identity routing, or history filtering.
 - YAML-driven agent definitions (replace main.go with config files)
 - Additional triggers: webhook, cron
 - Session persistence (serialize to disk/DB)

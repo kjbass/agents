@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kjbass/agents/internal/authz"
 	"github.com/kjbass/agents/internal/llm"
 	"github.com/kjbass/agents/internal/memory"
 	"github.com/kjbass/agents/internal/skill"
@@ -21,6 +22,7 @@ type Agent struct {
 	tools    map[string]tool.Tool
 	skills   []skill.Skill
 	memory   memory.Memory
+	policy   *authz.Policy
 	system   string
 	maxTurns int
 
@@ -31,8 +33,8 @@ type Agent struct {
 // New creates an Agent with sensible defaults. If skills are provided,
 // a load_skill tool is automatically registered. If memory is provided,
 // get_memory and write_memory tools are registered. Pass nil for memory
-// if not needed.
-func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Skill, mem memory.Memory) *Agent {
+// if not needed. Pass nil for policy to allow all tools (no authorization).
+func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Skill, mem memory.Memory, policy *authz.Policy) *Agent {
 	if tools == nil {
 		tools = make(map[string]tool.Tool)
 	}
@@ -51,6 +53,7 @@ func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Sk
 		tools:    tools,
 		skills:   skills,
 		memory:   mem,
+		policy:   policy,
 		system:   system,
 		maxTurns: defaultMaxTurns,
 	}
@@ -58,6 +61,7 @@ func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Sk
 
 type trigger struct {
 	ctx   context.Context
+	id    authz.Identity
 	input string
 	respC chan result
 }
@@ -78,15 +82,16 @@ func (a *Agent) Start(ctx context.Context) {
 }
 
 // Send delivers input to the agent and blocks until it responds.
+// The identity determines which tools are available for this request.
 // The agent processes the input within its session, potentially making
 // multiple LLM calls and tool executions before returning.
-func (a *Agent) Send(ctx context.Context, input string) (string, error) {
+func (a *Agent) Send(ctx context.Context, id authz.Identity, input string) (string, error) {
 	respC := make(chan result, 1)
 
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
-	case a.triggerC <- trigger{ctx: ctx, input: input, respC: respC}:
+	case a.triggerC <- trigger{ctx: ctx, id: id, input: input, respC: respC}:
 	}
 
 	select {
@@ -103,16 +108,17 @@ func (a *Agent) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case t := <-a.triggerC:
-			output, err := a.process(t.ctx, t.input)
+			output, err := a.process(t.ctx, t.id, t.input)
 			t.respC <- result{output: output, err: err}
 		}
 	}
 }
 
-func (a *Agent) process(ctx context.Context, input string) (string, error) {
+func (a *Agent) process(ctx context.Context, id authz.Identity, input string) (string, error) {
 	a.session.Append(llm.Message{Role: llm.RoleUser, Content: input})
 
-	toolDefs := a.toolDefinitions()
+	tools := a.authorizedTools(id)
+	toolDefs := toolDefinitions(tools)
 
 	for range a.maxTurns {
 		resp, err := a.llm.Generate(ctx, a.prependSystemPrompt(), toolDefs)
@@ -126,7 +132,7 @@ func (a *Agent) process(ctx context.Context, input string) (string, error) {
 			return resp.Content, nil
 		}
 
-		results := a.executeToolCalls(ctx, resp.ToolCalls)
+		results := executeToolCalls(ctx, tools, resp.ToolCalls)
 		a.session.Append(llm.Message{
 			Role:        llm.RoleUser,
 			ToolResults: results,
@@ -202,28 +208,49 @@ func (a *Agent) appendMemoryIndex(b *strings.Builder) {
 	}
 }
 
-func (a *Agent) toolDefinitions() []llm.ToolDefinition {
-	if len(a.tools) == 0 {
+// authorizedTools returns the subset of tools the identity is allowed to use.
+// If no policy is set, all tools are available.
+func (a *Agent) authorizedTools(id authz.Identity) map[string]tool.Tool {
+	if a.policy == nil {
+		return a.tools
+	}
+
+	names := make([]string, 0, len(a.tools))
+	for name := range a.tools {
+		names = append(names, name)
+	}
+
+	allowed := a.policy.Allowed(id, names)
+
+	filtered := make(map[string]tool.Tool, len(allowed))
+	for _, name := range allowed {
+		filtered[name] = a.tools[name]
+	}
+	return filtered
+}
+
+func toolDefinitions(tools map[string]tool.Tool) []llm.ToolDefinition {
+	if len(tools) == 0 {
 		return nil
 	}
 
-	defs := make([]llm.ToolDefinition, 0, len(a.tools))
-	for _, t := range a.tools {
+	defs := make([]llm.ToolDefinition, 0, len(tools))
+	for _, t := range tools {
 		defs = append(defs, t.Definition())
 	}
 	return defs
 }
 
-func (a *Agent) executeToolCalls(ctx context.Context, calls []llm.ToolCall) []llm.ToolResult {
+func executeToolCalls(ctx context.Context, tools map[string]tool.Tool, calls []llm.ToolCall) []llm.ToolResult {
 	results := make([]llm.ToolResult, 0, len(calls))
 	for _, tc := range calls {
-		results = append(results, a.executeTool(ctx, tc))
+		results = append(results, executeTool(ctx, tools, tc))
 	}
 	return results
 }
 
-func (a *Agent) executeTool(ctx context.Context, tc llm.ToolCall) llm.ToolResult {
-	t, ok := a.tools[tc.Name]
+func executeTool(ctx context.Context, tools map[string]tool.Tool, tc llm.ToolCall) llm.ToolResult {
+	t, ok := tools[tc.Name]
 	if !ok {
 		return llm.ToolResult{
 			ToolCallID: tc.ID,
