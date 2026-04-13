@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/kjbass/agents/internal/run"
+	"github.com/kjbass/agents/internal/tool"
+	"github.com/kjbass/agents/tools/shell"
+)
+
+func main() {
+	ctx := context.Background()
+
+	a, err := run.Build(ctx, run.Config{
+		APIKey: os.Getenv("ANTHROPIC_API_KEY"),
+		System: "You are a helpful assistant. Use tools when needed. Be very concise — one or two sentences max.",
+		Tools: map[string]tool.Tool{
+			shell.BashName:     &shell.Bash{},
+			shell.ReadFileName: &shell.ReadFile{},
+		},
+		SkillDirs: []string{"skills"},
+		MemoryDir: "/tmp/agents-smoketest-memory",
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "build agent: %v\n", err)
+		os.Exit(1)
+	}
+
+	tests := []struct {
+		name  string
+		input string
+		check func(resp string) bool
+	}{
+		{
+			name:  "Tool: bash",
+			input: "Run the command 'echo hello-from-agent' using bash and tell me the output. Just the output, nothing else.",
+			check: func(resp string) bool { return strings.Contains(resp, "hello-from-agent") },
+		},
+		{
+			name:  "Tool: read_file",
+			input: "Read the file go.mod and tell me just the module name.",
+			check: func(resp string) bool { return strings.Contains(resp, "kjbass/agents") },
+		},
+		{
+			name:  "Skill: progressive disclosure",
+			input: "Load the go-conventions skill and tell me the first quick rule listed.",
+			check: func(resp string) bool { return strings.Contains(strings.ToLower(resp), "gofmt") },
+		},
+		{
+			name:  "Memory: write",
+			input: "Remember this: the project codename is 'blue-falcon'. Save it to memory as a project memory.",
+			check: func(resp string) bool { return strings.Contains(strings.ToLower(resp), "save") || strings.Contains(strings.ToLower(resp), "memory") },
+		},
+		{
+			name:  "Memory: read",
+			input: "What is the project codename? Check your memory.",
+			check: func(resp string) bool { return strings.Contains(strings.ToLower(resp), "blue-falcon") },
+		},
+		{
+			name:  "Multi-turn context",
+			input: "What was the first bash command I asked you to run earlier in this conversation?",
+			check: func(resp string) bool { return strings.Contains(resp, "echo") || strings.Contains(resp, "hello") },
+		},
+	}
+
+	passed := 0
+	for _, t := range tests {
+		fmt.Printf("Testing: %s... ", t.name)
+		resp, err := a.Send(ctx, t.input)
+		if err != nil {
+			fmt.Printf("FAIL (error: %v)\n", err)
+			continue
+		}
+
+		if t.check(resp) {
+			fmt.Println("PASS")
+			passed++
+		} else {
+			fmt.Printf("FAIL\n  Response: %s\n", truncate(resp, 200))
+		}
+	}
+
+	fmt.Printf("\n%d/%d tests passed\n", passed, len(tests))
+
+	// Cleanup
+	os.RemoveAll("/tmp/agents-smoketest-memory")
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
