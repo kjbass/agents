@@ -8,6 +8,7 @@ import (
 
 	"github.com/kjbass/agents/internal/agent"
 	"github.com/kjbass/agents/internal/authz"
+	"github.com/kjbass/agents/internal/event"
 	"github.com/kjbass/agents/internal/llm"
 	"github.com/kjbass/agents/internal/memory"
 	"github.com/kjbass/agents/internal/skill"
@@ -18,10 +19,12 @@ import (
 type Config struct {
 	APIKey    string
 	Model     string
+	AgentName string          // identifies this agent in events (e.g. "example", "oncall")
 	System    string
 	Tools     map[string]tool.Tool
-	Policy    *authz.Policy // nil = all tools available (no authorization)
-	SkillDirs []string      // directories to load skills from (merged in order)
+	Policy    *authz.Policy   // nil = all tools available (no authorization)
+	Events    *event.Service  // nil = creates a new event service internally
+	SkillDirs []string        // directories to load skills from (merged in order)
 	MemoryDir string
 }
 
@@ -52,13 +55,20 @@ func Build(ctx context.Context, cfg Config) (*agent.Agent, error) {
 		return nil, fmt.Errorf("init memory: %w", err)
 	}
 
+	events := cfg.Events
+	if events == nil {
+		events = event.NewService()
+	}
+
 	a := agent.New(
 		llm.NewAnthropic(cfg.APIKey, model),
+		cfg.AgentName,
 		cfg.System,
 		cfg.Tools,
 		skills,
 		mem,
 		cfg.Policy,
+		events,
 	)
 
 	a.Start(ctx)

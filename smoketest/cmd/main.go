@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kjbass/agents/internal/authz"
+	"github.com/kjbass/agents/internal/event"
 	"github.com/kjbass/agents/internal/run"
 	"github.com/kjbass/agents/internal/tool"
 	"github.com/kjbass/agents/tools/shell"
@@ -15,13 +16,17 @@ import (
 func main() {
 	ctx := context.Background()
 
+	events := event.NewService()
+
 	a, err := run.Build(ctx, run.Config{
-		APIKey: os.Getenv("ANTHROPIC_API_KEY"),
-		System: "You are a helpful assistant. Use tools when needed. Be very concise — one or two sentences max.",
+		APIKey:    os.Getenv("ANTHROPIC_API_KEY"),
+		AgentName: "smoketest",
+		System:    "You are a helpful assistant. Use tools when needed. Be very concise — one or two sentences max.",
 		Tools: map[string]tool.Tool{
 			shell.BashName:     &shell.Bash{},
 			shell.ReadFileName: &shell.ReadFile{},
 		},
+		Events:    events,
 		SkillDirs: []string{"skills"},
 		MemoryDir: "/tmp/agents-smoketest-memory",
 	})
@@ -105,7 +110,62 @@ func main() {
 		}
 	}
 
-	fmt.Printf("\n%d/%d tests passed\n", passed, len(tests))
+	// Event verification
+	eventTests := []struct {
+		name  string
+		query event.Query
+		check func([]event.Event) bool
+	}{
+		{
+			name:  "Event: LLM calls recorded",
+			query: event.Query{Types: []event.Type{event.TypeLLMCall}},
+			check: func(evs []event.Event) bool { return len(evs) > 0 },
+		},
+		{
+			name:  "Event: tool executions recorded",
+			query: event.Query{Types: []event.Type{event.TypeToolExec}},
+			check: func(evs []event.Event) bool { return len(evs) > 0 },
+		},
+		{
+			name:  "Event: bash tool tracked",
+			query: event.Query{Types: []event.Type{event.TypeToolExec}, ToolName: shell.BashName},
+			check: func(evs []event.Event) bool { return len(evs) > 0 },
+		},
+		{
+			name:  "Event: skill loaded tracked",
+			query: event.Query{Types: []event.Type{event.TypeSkillLoaded}},
+			check: func(evs []event.Event) bool { return len(evs) > 0 },
+		},
+		{
+			name:  "Event: session creates recorded",
+			query: event.Query{Types: []event.Type{event.TypeSessionCreate}},
+			check: func(evs []event.Event) bool { return len(evs) == 2 }, // "main" + "isolated"
+		},
+		{
+			name:  "Event: agent name stamped",
+			query: event.Query{AgentName: "smoketest"},
+			check: func(evs []event.Event) bool { return len(evs) > 0 },
+		},
+		{
+			name:  "Event: session filtering works",
+			query: event.Query{SessionID: "isolated", Types: []event.Type{event.TypeLLMCall}},
+			check: func(evs []event.Event) bool { return len(evs) >= 1 },
+		},
+	}
+
+	for _, et := range eventTests {
+		fmt.Printf("Testing: %s... ", et.name)
+		evs := events.Query(ctx, et.query)
+		if et.check(evs) {
+			fmt.Println("PASS")
+			passed++
+		} else {
+			fmt.Printf("FAIL (got %d events)\n", len(evs))
+		}
+	}
+
+	total := len(tests) + len(eventTests)
+	fmt.Printf("\n%d/%d tests passed\n", passed, total)
 
 	// Cleanup
 	os.RemoveAll("/tmp/agents-smoketest-memory")
