@@ -9,6 +9,7 @@ import (
 	"github.com/kjbass/agents/internal/authz"
 	"github.com/kjbass/agents/internal/llm"
 	"github.com/kjbass/agents/internal/memory"
+	"github.com/kjbass/agents/internal/session"
 	"github.com/kjbass/agents/internal/skill"
 	"github.com/kjbass/agents/internal/tool"
 )
@@ -20,6 +21,7 @@ const defaultMaxTurns = 10
 // then Send to interact.
 type Agent struct {
 	llm      llm.LLM
+	sessions *session.Service
 	tools    map[string]tool.Tool
 	skills   []skill.Skill
 	memory   memory.Memory
@@ -27,7 +29,6 @@ type Agent struct {
 	system   string
 	maxTurns int
 
-	sessions map[string]*Session
 	triggerC chan trigger
 }
 
@@ -51,6 +52,7 @@ func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Sk
 
 	return &Agent{
 		llm:      l,
+		sessions: session.NewService(),
 		tools:    tools,
 		skills:   skills,
 		memory:   mem,
@@ -74,15 +76,14 @@ type result struct {
 }
 
 // Start launches the agent's run loop in a background goroutine.
-// The loop processes triggers serially. Sessions are created lazily
-// on first use, keyed by the session ID provided in each Send call.
+// The loop processes triggers serially. Sessions are loaded fresh
+// from the store on each request.
 // Cancel the context to shut down the loop.
 //
 // TODO: process different sessions concurrently — they don't share
 // state, so the serial constraint is artificial. Keep serial for now
 // to avoid complexity until we need the throughput.
 func (a *Agent) Start(ctx context.Context) {
-	a.sessions = make(map[string]*Session)
 	a.triggerC = make(chan trigger)
 
 	go a.run(ctx)
@@ -127,8 +128,14 @@ func (a *Agent) run(ctx context.Context) {
 }
 
 func (a *Agent) process(ctx context.Context, id authz.Identity, sessionID string, input string) (string, error) {
-	sess := a.getOrCreateSession(sessionID)
-	sess.Append(llm.Message{Role: llm.RoleUser, Content: input})
+	sess, err := a.sessions.LoadSession(ctx, sessionID)
+	if err != nil {
+		return "", fmt.Errorf("load session: %w", err)
+	}
+
+	if err := a.sessions.Append(ctx, sess, llm.Message{Role: llm.RoleUser, Content: input}); err != nil {
+		return "", fmt.Errorf("append user message: %w", err)
+	}
 
 	tools := a.authorizedTools(id)
 	toolDefs := toolDefinitions(tools)
@@ -139,43 +146,35 @@ func (a *Agent) process(ctx context.Context, id authz.Identity, sessionID string
 			return "", fmt.Errorf("generate: %w", err)
 		}
 
-		sess.Append(resp)
+		// Save LLM response before executing tools — this bumps the
+		// version, narrowing the conflict window for side-effectful
+		// tool calls that follow.
+		if err := a.sessions.Append(ctx, sess, resp); err != nil {
+			return "", fmt.Errorf("append response: %w", err)
+		}
 
 		if len(resp.ToolCalls) == 0 {
 			return resp.Content, nil
 		}
 
 		results := executeToolCalls(ctx, tools, resp.ToolCalls)
-		sess.Append(llm.Message{
-			Role:        llm.RoleUser,
-			ToolResults: results,
-		})
+
+		// TODO: if this Append fails with ErrConflict, the tool calls
+		// above already executed with real-world side effects but their
+		// results won't be persisted. Future work: return a rich error
+		// carrying the tool results so the caller knows what happened.
+		if err := a.sessions.Append(ctx, sess, llm.Message{Role: llm.RoleUser, ToolResults: results}); err != nil {
+			return "", fmt.Errorf("append tool results: %w", err)
+		}
 	}
 
 	return "", fmt.Errorf("exceeded max turns (%d)", a.maxTurns)
 }
 
-// getOrCreateSession returns an existing session or creates a new one.
-// Sessions are in-memory only. When running across multiple pods, this
-// needs to be backed by an external Store with optimistic locking
-// (version-based conflict detection). Save should happen per-step of
-// the agentic loop (not at the end) so that tool results from
-// side-effectful operations are persisted before the next step.
-func (a *Agent) getOrCreateSession(id string) *Session {
-	sess, ok := a.sessions[id]
-	if ok {
-		return sess
-	}
-
-	sess = NewSession()
-	a.sessions[id] = sess
-	return sess
-}
-
 // prependSystemPrompt adds the system prompt as the first message before the
 // session's conversation history. The system prompt is agent configuration,
 // not conversation history, so it lives on the Agent rather than the Session.
-func (a *Agent) prependSystemPrompt(sess *Session) []llm.Message {
+func (a *Agent) prependSystemPrompt(sess *session.Session) []llm.Message {
 	sessionMsgs := sess.Messages()
 	system := a.buildSystemPrompt()
 

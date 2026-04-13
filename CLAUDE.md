@@ -20,14 +20,15 @@ Module: `github.com/kjbass/agents`
 
 - **LLM is a dumb transport.** The agent decides what tools/context to pass. The LLM just forwards tool definitions to the provider API.
 - **Session holds conversation state, system prompt does not.** The system prompt is agent configuration, prepended before each LLM call.
-- **Sessions are caller-defined.** Each `Send` call includes a session ID. The agent lazy-creates sessions on first use. The trigger decides what a session boundary means (per-user, per-conversation, per-request, etc.).
+- **Sessions are caller-defined, persistence is the session's concern.** Each `Send` call includes a session ID. The session store creates sessions lazily and loads fresh state on each request. Sessions persist via optimistic locking (per-step Append with version checks). The trigger decides what a session boundary means (per-user, per-conversation, per-request, etc.).
 - **`run.Build` is the only public function** in the run package. It bootstraps and returns a started agent.
 - **Working toward YAML-driven agent definitions.** Current design avoids decisions that would block replacing `main.go` with config files.
 
 ## Key file locations
 
 - Agent bootstrap: `internal/run/run.go`
-- Agent loop + session: `internal/agent/agent.go`, `internal/agent/session.go`
+- Agent loop: `internal/agent/agent.go`
+- Session + service: `internal/session/session.go`, `internal/session/service.go`
 - LLM types + Anthropic provider: `internal/llm/llm.go`, `internal/llm/anthropic.go`
 - Tool interface: `internal/tool/tool.go`
 - Authorization: `internal/authz/authz.go`
@@ -41,7 +42,7 @@ Module: `github.com/kjbass/agents`
 - Concurrent per-session processing (sessions are independent, serial constraint is artificial)
 - YAML-driven agent definitions (replace main.go with config files)
 - Additional triggers: webhook, cron
-- **Session Store with optimistic locking.** External session persistence (Redis, Postgres) with version-based conflict detection. Save per-step of the agentic loop so tool results are durable before the next step. On conflict after tool execution, surface a rich error carrying the tool results rather than silently discarding them.
+- **Database-backed session store.** Replace in-memory store with Postgres (or similar). Per-step saves and optimistic locking are already wired in — the store just needs a real backend. On conflict after tool execution, surface a rich error carrying the tool results rather than silently discarding them.
 - Session compaction (summarize old messages for token limits)
 - Async/parallel trigger processing (potentially Temporal)
 - Vector-based memory search
