@@ -35,6 +35,7 @@ Module: `github.com/kjbass/agents`
 - Skill loader: `internal/skill/loader.go`
 - Memory interface + file impl: `internal/memory/memory.go`, `internal/memory/file.go`
 - Memory/skill tools (auto-registered): `internal/memory/tools.go`, `internal/skill/loader.go`
+- Event service: `internal/event/event.go`
 - Smoketest: `smoketest/cmd/main.go`
 
 ## Future work
@@ -47,3 +48,5 @@ Module: `github.com/kjbass/agents`
 - Async/parallel trigger processing (potentially Temporal)
 - Vector-based memory search
 - Session lifecycle management (TTL, eviction)
+- **Persistent event store.** Replace in-memory event storage with a durable backend (e.g. Postgres, ClickHouse). The Service/Emitter/Query API is stable — the backend is the only moving part. Consider async Fire (buffered channel + background flush) for throughput.
+- Event enrichment: populate LLMCallData.Model and token counts when LLM response metadata is available

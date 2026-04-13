@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/kjbass/agents/internal/event"
 	"github.com/kjbass/agents/internal/llm"
 )
 
@@ -16,16 +17,19 @@ import (
 type Service struct {
 	mu       sync.Mutex
 	sessions map[string]*Session
+	events   *event.Service
 }
 
-// NewService creates a session service.
+// NewService creates a session service. The event service is used to
+// record session lifecycle events. Pass nil to disable event recording.
 //
 // TODO: accept database configuration. For now all sessions live in
 // memory on the current process — they do not survive restarts and
 // are not shared across pods.
-func NewService() *Service {
+func NewService(events *event.Service) *Service {
 	return &Service{
 		sessions: make(map[string]*Session),
+		events:   events,
 	}
 }
 
@@ -43,6 +47,10 @@ func (svc *Service) LoadSession(ctx context.Context, id string) (*Session, error
 	if !ok {
 		stored = &Session{id: id, version: "0"}
 		svc.sessions[id] = stored
+
+		ev := event.SessionCreate(event.SessionCreateData{})
+		ev.SessionID = id
+		svc.events.Fire(ev)
 	}
 
 	msgs := make([]llm.Message, len(stored.messages))

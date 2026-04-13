@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kjbass/agents/internal/authz"
+	"github.com/kjbass/agents/internal/event"
 	"github.com/kjbass/agents/internal/llm"
 	"github.com/kjbass/agents/internal/memory"
 	"github.com/kjbass/agents/internal/session"
@@ -26,6 +29,8 @@ type Agent struct {
 	skills   []skill.Skill
 	memory   memory.Memory
 	policy   *authz.Policy
+	events   *event.Service
+	name     string
 	system   string
 	maxTurns int
 
@@ -36,7 +41,8 @@ type Agent struct {
 // a load_skill tool is automatically registered. If memory is provided,
 // get_memory and write_memory tools are registered. Pass nil for memory
 // if not needed. Pass nil for policy to allow all tools (no authorization).
-func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Skill, mem memory.Memory, policy *authz.Policy) *Agent {
+// Pass nil for events to disable event recording.
+func New(l llm.LLM, name string, system string, tools map[string]tool.Tool, skills []skill.Skill, mem memory.Memory, policy *authz.Policy, events *event.Service) *Agent {
 	if tools == nil {
 		tools = make(map[string]tool.Tool)
 	}
@@ -52,11 +58,13 @@ func New(l llm.LLM, system string, tools map[string]tool.Tool, skills []skill.Sk
 
 	return &Agent{
 		llm:      l,
-		sessions: session.NewService(),
+		sessions: session.NewService(events),
 		tools:    tools,
 		skills:   skills,
 		memory:   mem,
 		policy:   policy,
+		events:   events,
+		name:     name,
 		system:   system,
 		maxTurns: defaultMaxTurns,
 	}
@@ -137,14 +145,21 @@ func (a *Agent) process(ctx context.Context, id authz.Identity, sessionID string
 		return "", fmt.Errorf("append user message: %w", err)
 	}
 
-	tools := a.authorizedTools(id)
+	emit := a.events.Emitter(a.name, sessionID, id.ID, id.Groups)
+	tools := a.authorizedTools(id, emit)
 	toolDefs := toolDefinitions(tools)
 
 	for range a.maxTurns {
+		start := time.Now()
 		resp, err := a.llm.Generate(ctx, a.prependSystemPrompt(sess), toolDefs)
 		if err != nil {
 			return "", fmt.Errorf("generate: %w", err)
 		}
+
+		emit.Fire(event.LLMCall(event.LLMCallData{
+			LatencyMs: time.Since(start).Milliseconds(),
+			ToolCount: len(toolDefs),
+		}))
 
 		// Save LLM response before executing tools — this bumps the
 		// version, narrowing the conflict window for side-effectful
@@ -157,7 +172,7 @@ func (a *Agent) process(ctx context.Context, id authz.Identity, sessionID string
 			return resp.Content, nil
 		}
 
-		results := executeToolCalls(ctx, tools, resp.ToolCalls)
+		results := executeToolCalls(ctx, tools, resp.ToolCalls, emit)
 
 		// TODO: if this Append fails with ErrConflict, the tool calls
 		// above already executed with real-world side effects but their
@@ -238,8 +253,9 @@ func (a *Agent) appendMemoryIndex(b *strings.Builder) {
 }
 
 // authorizedTools returns the subset of tools the identity is allowed to use.
-// If no policy is set, all tools are available.
-func (a *Agent) authorizedTools(id authz.Identity) map[string]tool.Tool {
+// If no policy is set, all tools are available. Denied tools are recorded
+// as events via the emitter.
+func (a *Agent) authorizedTools(id authz.Identity, emit *event.Emitter) map[string]tool.Tool {
 	if a.policy == nil {
 		return a.tools
 	}
@@ -255,6 +271,13 @@ func (a *Agent) authorizedTools(id authz.Identity) map[string]tool.Tool {
 	for _, name := range allowed {
 		filtered[name] = a.tools[name]
 	}
+
+	for _, name := range names {
+		if _, ok := filtered[name]; !ok {
+			emit.Fire(event.ToolDenied(event.ToolDeniedData{Name: name}))
+		}
+	}
+
 	return filtered
 }
 
@@ -270,12 +293,34 @@ func toolDefinitions(tools map[string]tool.Tool) []llm.ToolDefinition {
 	return defs
 }
 
-func executeToolCalls(ctx context.Context, tools map[string]tool.Tool, calls []llm.ToolCall) []llm.ToolResult {
+func executeToolCalls(ctx context.Context, tools map[string]tool.Tool, calls []llm.ToolCall, emit *event.Emitter) []llm.ToolResult {
 	results := make([]llm.ToolResult, 0, len(calls))
 	for _, tc := range calls {
-		results = append(results, executeTool(ctx, tools, tc))
+		start := time.Now()
+		result := executeTool(ctx, tools, tc)
+
+		emit.Fire(event.ToolExec(event.ToolExecData{
+			Name:      tc.Name,
+			LatencyMs: time.Since(start).Milliseconds(),
+			IsError:   result.IsError,
+		}))
+
+		if tc.Name == skill.ToolName && !result.IsError {
+			fireSkillLoaded(tc.Input, emit)
+		}
+
+		results = append(results, result)
 	}
 	return results
+}
+
+func fireSkillLoaded(input string, emit *event.Emitter) {
+	var params struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal([]byte(input), &params) == nil && params.Name != "" {
+		emit.Fire(event.SkillLoaded(event.SkillLoadedData{Name: params.Name}))
+	}
 }
 
 func executeTool(ctx context.Context, tools map[string]tool.Tool, tc llm.ToolCall) llm.ToolResult {
